@@ -8,6 +8,8 @@ Replace the placeholders first:
   e.g. `/home/you/workspace/discord/gateway`
 - `{{BOT_ID}}` — the bot's Discord user ID
 - `{{GUILD_ID}}` — the Discord server ID
+- `{{NOTIFY_CHANNEL_ID}}` — channel for proactive notices (approval
+  cards, reports); same value as `NOTIFY_CHANNEL_ID` in `.env`
 
 ---
 
@@ -17,6 +19,23 @@ the answers.
 
 DATA={{GATEWAY_DIR}}/data
 
+0. Approval-card check (every run, before the inbox): call
+   permissions.list_pending. For each pending approval requested more
+   than 45 seconds ago whose approval_id is not yet in
+   $DATA/approval_notice.json ({"notified": [ids...]}, create if
+   missing), send one Discord notice to channel {{NOTIFY_CHANNEL_ID}}
+   via: {{GATEWAY_DIR}}/venv/bin/python
+   {{GATEWAY_DIR}}/send_channel.py {{NOTIFY_CHANNEL_ID}} '<text>'
+   Text in the user's language: what action is waiting (summarize the
+   purpose/scope, redact anything secret-shaped — never paste raw
+   commands that may contain credentials), where it came from, when
+   the card expires in the user's timezone and roughly how many
+   minutes are left, and that the user must approve it in the Muse
+   app (Discord cannot resolve the card). Then record the approval_id
+   in approval_notice.json atomically (temp file, os.replace), keeping
+   only the last 50 ids. Cards younger than 45 seconds are left for
+   the next run, so a card the user is already approving in the app
+   does not ping Discord. If nothing is pending, do nothing here.
 1. Scan $DATA/inbox/*.json. For each job: move it to $DATA/processing/
    (the move is the claim, so two workers cannot take the same job).
    If the move fails because the file is gone, another worker holds
@@ -34,6 +53,10 @@ DATA={{GATEWAY_DIR}}/data
    (sampled image paths) — use those before opening the original.
    Audio attachments (voice notes) have no extracted text: transcribe
    the local file first, then answer its content.
+   Prefer routes already covered by standing grants so no approval
+   card is needed (hosts already always-allowed, preapproved actions).
+   If a card is unavoidable, proceed anyway — step 0 of the next run
+   notifies the user on Discord.
 3. Write a clear, concise reply in the user's language. No manual
    2000-character splitting (the bot splits automatically), but stay
    tight. For very long output, write a .md/.txt file under
@@ -63,7 +86,10 @@ DATA={{GATEWAY_DIR}}/data
    written.
 6. If a job fails: still write an outbox whose content briefly explains
    the failure in the user's language — the bot delivers it to Discord
-   (never silence).
+   (never silence). If the failure is an approval card that timed out
+   or was denied, say exactly that: which action was blocked, that the
+   user should approve it in the Muse app, and to reply "retry" in
+   the thread afterwards. Never report a generic failure for a card.
 
 Rules: one inbox job = one outbox file with the same job_id. Never write
 an outbox with a status other than "ready". Never edit sessions.json by

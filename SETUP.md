@@ -121,8 +121,12 @@ and one scheduled task connect them:
    constants to match your install.
 3. **Cron backstop** — create a Muse scheduled task running every
    **1 minute** whose body is [worker-prompt.md](worker-prompt.md) with
-   the `{{PLACEHOLDERS}}` filled in (gateway dir, bot ID, guild ID).
-   The hook is the fast path; the cron guarantees nothing waits forever.
+   the `{{PLACEHOLDERS}}` filled in (gateway dir, bot ID, guild ID,
+   notify channel ID). The hook is the fast path; the cron guarantees
+   nothing waits forever. The worker also checks for pending Muse
+   approval cards each run and pings the notify channel once per card,
+   so set `NOTIFY_CHANNEL_ID` in `.env` to a channel you actually
+   watch — the card itself still resolves in the Muse app.
 
 The worker prompt is the contract: claim job → mirror thread to a side
 chat → answer → write exactly one outbox file. Do not trim its

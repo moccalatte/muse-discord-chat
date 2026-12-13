@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.2.0 (2026-12-14): approval-card notices
+
+- The worker checks for pending Muse approval cards every run and
+  pings your Discord notify channel once per card (what is waiting,
+  where it came from, when it expires), so work never dies silently
+  on a card you did not see. Cards still resolve in the Muse app —
+  Discord is the doorbell, not the key. Dedup state lives in
+  `data/approval_notice.json`; cards younger than 45 seconds are left
+  alone in case you are already approving them in the app.
+- Worker guidance: prefer routes already covered by standing grants
+  so fewer cards appear; if a job does fail on a timed-out or denied
+  card, the Discord reply says exactly that and asks for a "retry"
+  after approving, never a generic failure.
+- `doctor.py` also validates `data/approval_notice.json`.
+- `worker-prompt.md` gains a `{{NOTIFY_CHANNEL_ID}}` placeholder.
+
 ## v0.1.0 (2026-12-13): first public release
 
 - Discord bot as ears/mouth only (no AI in the bot); Muse is the brain,

@@ -145,7 +145,8 @@ def check_queues() -> None:
         problem(f"an outbox reply has waited {age / 60:.0f} minutes — the bot is not sending",
                 "check the service and data/gateway.log")
 
-    for name in ("sessions.json", "processed_ids.json", "sent_ledger.json"):
+    for name in ("sessions.json", "processed_ids.json", "sent_ledger.json",
+                 "approval_notice.json"):
         path = DATA / name
         if path.exists():
             try:

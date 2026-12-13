@@ -109,6 +109,13 @@ Your Muse is the brain, woken on demand by a hook (5s poll) with a
   when a new version is out, with the one sentence to send your Muse
   to update (see [UPDATING.md](UPDATING.md)). Opt out with
   `UPDATE_CHECK=0`.
+- **Approval-card notices** — when Muse needs your approval for a
+  sensitive action, the card itself only exists in the Muse app, but
+  the worker notices it within a minute and pings your notify channel
+  on Discord with what is waiting and when the card expires, so work
+  never dies silently on an unseen card. The worker also prefers
+  routes already covered by your standing grants, so fewer cards
+  appear in the first place.
 - **Self-check** — `doctor.py` prints OK/NOTE/PROBLEM lines with the fix
   for every problem, and `--wait-mention` proves the intake path live.
 - **Private by design** — mandatory user allowlist; the bot ignores
