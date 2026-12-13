@@ -11,8 +11,18 @@ Reply in the thread, send files, or DM the bot — your Muse answers there,
 with its full tools, memory, and files. Long answers arrive whole, reports
 arrive as attachments, and a 👀 reaction tells you your message landed.
 
-> **Install:** send this to your Muse —
-> *"Set up the Discord gateway from https://github.com/moccalatte/muse-discord-chat — read SETUP.md and follow it."*
+## Install in one message
+
+Don't install this by hand. Send this to your Muse:
+
+```text
+Set up the Discord gateway from https://github.com/moccalatte/muse-discord-chat — read SETUP.md and follow it.
+```
+
+Your Muse does the rest: clone, configure, install the service, wire up
+the wake-up hook and cron, and verify end to end. The only part it cannot
+do for you is creating the Discord bot in the Developer Portal — it will
+walk you through that when it gets there.
 
 ## How it works
 
@@ -64,11 +74,11 @@ Your Muse is the brain, woken on demand by a hook (5s poll) with a
 - **Private by design** — mandatory user allowlist; the bot ignores
   everyone else, including other bots. No telemetry, ever.
 
-## Quickstart
+## Prefer to do it yourself?
 
 You need: a Muse account, a Discord account, and 10 minutes. The full
-agent-executable guide is [SETUP.md](SETUP.md) — your Muse can run it for
-you. In short:
+guide is [SETUP.md](SETUP.md) — the same one your Muse would follow.
+In short:
 
 1. Create a Discord application + bot in the
    [Developer Portal](https://discord.com/developers/applications),
