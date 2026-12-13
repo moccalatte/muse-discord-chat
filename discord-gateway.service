@@ -1,0 +1,22 @@
+[Unit]
+Description=Muse Discord gateway (bot I/O; brain is Muse via file queues)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Adjust these paths to where you cloned the repo.
+WorkingDirectory=/home/you/workspace/discord/gateway
+Environment=HOME=/home/you
+Environment=PYTHONUNBUFFERED=1
+# If your environment routes egress through a proxy, uncomment and adjust:
+#Environment=HTTP_PROXY=http://proxy-host:3128
+#Environment=HTTPS_PROXY=http://proxy-host:3128
+#Environment=http_proxy=http://proxy-host:3128
+#Environment=https_proxy=http://proxy-host:3128
+ExecStart=/home/you/workspace/discord/gateway/venv/bin/python bot.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

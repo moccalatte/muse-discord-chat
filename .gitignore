@@ -1,0 +1,9 @@
+# Secrets — never commit
+.env
+
+# Runtime state
+data/
+venv/
+wheelhouse/
+__pycache__/
+*.pyc
