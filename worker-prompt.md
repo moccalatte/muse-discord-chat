@@ -32,6 +32,8 @@ DATA={{GATEWAY_DIR}}/data
    carry extracted_text (PDF/DOCX/text, truncated to 10000 chars; full
    PDF text at extracted_text_path) and videos/GIFs may carry frames
    (sampled image paths) — use those before opening the original.
+   Audio attachments (voice notes) have no extracted text: transcribe
+   the local file first, then answer its content.
 3. Write a clear, concise reply in the user's language. No manual
    2000-character splitting (the bot splits automatically), but stay
    tight. For very long output, write a .md/.txt file under

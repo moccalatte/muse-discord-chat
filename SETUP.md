@@ -29,13 +29,16 @@ Discord account for them:
    name it (e.g. `Muse`).
 2. **Bot** tab → **Reset Token** → copy the token (they will put it in
    `.env` in step 3, or upload it as a file for you to place).
-3. Same tab → enable **MESSAGE CONTENT INTENT**. Without it the bot
-   connects but sees empty messages.
-4. **OAuth2 → URL Generator**: scope `bot`, permissions integer
-   `326417632320` (View Channel, Send Messages, Send Messages in Threads,
-   Create Public Threads, Manage Threads, Read Message History,
-   Add Reactions, Attach Files, Embed Links). Open the generated URL and
-   invite the bot to their server.
+3. Same tab: **Public Bot OFF**, **Require OAuth2 Code Grant OFF**, and
+   under Privileged Gateway Intents enable **MESSAGE CONTENT INTENT**
+   only (Presence and Server Members stay off). Without message content
+   the bot connects but sees empty messages.
+4. **OAuth2 → URL Generator**: tick scope **`bot`** only (not
+   `applications.commands`), then tick exactly these nine permissions:
+   View Channel, Send Messages, Embed Links, Attach Files,
+   Read Message History, Add Reactions, Create Public Threads,
+   Send Messages in Threads, Manage Threads — integer `326417632320`.
+   Open the generated URL and invite the bot to their server.
 5. In Discord, enable Developer Mode (Settings → Advanced) so they can
    right-click → **Copy ID** for: their own user ID, the server ID, and
    optionally a notifications channel ID.
@@ -127,6 +130,13 @@ idempotency or mirror-session sections.
 
 ## 6. Verify end to end
 
+First run the self-check; every PROBLEM line carries its fix:
+
+```bash
+venv/bin/python doctor.py
+venv/bin/python doctor.py --wait-mention 600   # then mention the bot
+```
+
 1. In Discord, mention the bot in a channel. Expect 👀 within a second
    and a new thread named after your message.
 2. Wait for the reply in the thread (worker startup dominates; tens of
@@ -164,3 +174,5 @@ replies; a match is refused, never sent.
   and report it as a bug.
 - **403 Missing Access in catchup log** → private channels the bot cannot
   see. Expected noise, not an incident.
+- **Anything else** → run `venv/bin/python doctor.py` first; it checks
+  config, queues, log state, and the service, with fixes.

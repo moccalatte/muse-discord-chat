@@ -53,6 +53,8 @@ CONTROL_DONE = DATA / "control_done"
 SESSIONS_FILE = DATA / "sessions.json"
 PROCESSED_FILE = DATA / "processed_ids.json"
 SENT_LEDGER_FILE = DATA / "sent_ledger.json"
+UPDATE_NOTICE_FILE = DATA / "update_notice.json"
+VERSION_FILE = BASE / "VERSION"
 LOG_FILE = DATA / "gateway.log"
 
 for _d in (INBOX, PROCESSING, OUTBOX, OUTBOX_DONE, OUTBOX_FAILED,
@@ -98,6 +100,11 @@ GUILD_ID = int(ENV["GUILD_ID"]) if ENV.get("GUILD_ID", "").isdigit() else None
 NOTIFY_CHANNEL_ID = (
     int(ENV["NOTIFY_CHANNEL_ID"]) if ENV.get("NOTIFY_CHANNEL_ID", "").isdigit() else None
 )
+# Update notice: check GitHub releases and DM the owner once per new
+# version. Set UPDATE_CHECK=0 in .env to disable; UPDATE_REPO overrides
+# the repository checked (owner/name).
+UPDATE_CHECK = ENV.get("UPDATE_CHECK", "1") != "0"
+UPDATE_REPO = ENV.get("UPDATE_REPO", "moccalatte/muse-discord-chat")
 
 HELP_TEXT = (
     "**Muse — help**\n"
@@ -268,6 +275,14 @@ def _proxy_config() -> tuple[str | None, None]:
 PROXY_URL, _PROXY_AUTH = _proxy_config()
 
 
+def _version_tuple(version: str) -> tuple[int, ...]:
+    parts = []
+    for piece in version.strip().lstrip("v").split("."):
+        digits = "".join(ch for ch in piece if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    return tuple(parts) or (0,)
+
+
 # --- bot ---------------------------------------------------------------------
 
 class GatewayBot(discord.Client):
@@ -278,6 +293,7 @@ class GatewayBot(discord.Client):
         self.typing_tasks: dict[str, asyncio.Task] = {}
         # Pending bursts per (target_channel_id, author_id).
         self.bursts: dict[tuple[int, int], dict] = {}
+        self._catchup_running = False
         self._ever_connected = False
         self._disconnected_since: datetime | None = None
 
@@ -286,6 +302,9 @@ class GatewayBot(discord.Client):
     async def setup_hook(self) -> None:
         self.poll_queues.start()
         self.fail_fast_watch.start()
+        self.gap_repair.start()
+        if UPDATE_CHECK:
+            self.update_check.start()
 
     async def on_ready(self):
         self._ever_connected = True
@@ -681,13 +700,27 @@ class GatewayBot(discord.Client):
         if task is not None and not task.done():
             task.cancel()
 
-    # -- startup catchup --------------------------------------------------------
+    # -- catchup: startup + periodic gap repair --------------------------------------------------------
 
-    async def _catchup(self):
+    async def _catchup(self, hours: int = 3, cap: int = 20, quiet: bool = False):
+        # Startup catchup replays messages that arrived while offline.
+        # The same scan runs every 10 minutes over the last hour (gap
+        # repair): a websocket can drop silently without a disconnect
+        # event, and the REST scan repairs the gap. processed_ids dedup
+        # makes re-scanning safe; a message caught mid-burst produces the
+        # same job_id, which the sent ledger absorbs.
+        if self._catchup_running:
+            return
+        self._catchup_running = True
+        try:
+            await self._catchup_inner(hours, cap, quiet)
+        finally:
+            self._catchup_running = False
+
+    async def _catchup_inner(self, hours: int, cap: int, quiet: bool):
         await asyncio.sleep(2)  # let the guild cache settle
-        cutoff = datetime.now(timezone.utc) - timedelta(hours=3)
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
         done = 0
-        cap = 20
         try:
             for guild in self.guilds:
                 for channel in guild.text_channels:
@@ -748,7 +781,9 @@ class GatewayBot(discord.Client):
                     log("warning", f"catchup DM {ch.id} failed: {exc}")
         except Exception as exc:
             log("error", f"catchup failed: {exc}")
-        log("info", f"catchup done, {done} messages processed (last 3 hours, max 20)")
+        if done or not quiet:
+            log("info", f"catchup done, {done} messages processed "
+                        f"(last {hours} hour(s), max {cap})")
 
     # -- queue polling -----------------------------------------------------------
 
@@ -775,6 +810,68 @@ class GatewayBot(discord.Client):
     @fail_fast_watch.before_loop
     async def _before_fail_fast(self):
         await self.wait_until_ready()
+
+    @tasks.loop(minutes=10)
+    async def gap_repair(self):
+        try:
+            await self._catchup(hours=1, cap=20, quiet=True)
+        except Exception as exc:
+            log("warning", f"gap repair failed: {type(exc).__name__}: {exc}")
+
+    @gap_repair.before_loop
+    async def _before_gap_repair(self):
+        await self.wait_until_ready()
+
+    @tasks.loop(hours=6)
+    async def update_check(self):
+        try:
+            await self._check_for_update()
+        except Exception as exc:
+            log("warning", f"update check failed: {type(exc).__name__}: {exc}")
+
+    @update_check.before_loop
+    async def _before_update_check(self):
+        await self.wait_until_ready()
+        await asyncio.sleep(300)  # first check 5 minutes after startup
+
+    async def _check_for_update(self):
+        try:
+            current = VERSION_FILE.read_text(encoding="utf-8").strip()
+        except OSError:
+            return  # no VERSION file: nothing to compare against
+        import aiohttp  # discord.py dependency
+
+        url = f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest"
+        timeout = aiohttp.ClientTimeout(total=15)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(
+                url,
+                proxy=PROXY_URL,
+                headers={"Accept": "application/vnd.github+json",
+                         "User-Agent": "muse-discord-chat"},
+            ) as resp:
+                if resp.status != 200:
+                    log("warning", f"update check: GitHub returned {resp.status}")
+                    return
+                release = await resp.json()
+        latest = str(release.get("tag_name", "")).lstrip("v")
+        if not latest or _version_tuple(latest) <= _version_tuple(current):
+            return
+        state = _read_state(UPDATE_NOTICE_FILE, {})
+        if state.get("notified") == latest:
+            return  # already told the owner about this version
+        owner_id = sorted(ALLOWED_USER_IDS)[0]
+        user = self.get_user(owner_id) or await self.fetch_user(owner_id)
+        await user.send(
+            f"**muse-discord-chat v{latest} is out** (you run v{current}).\n"
+            f"{release.get('html_url', '')}\n"
+            "To update, send this to your Muse:\n"
+            "```text\n"
+            "Update muse-discord-chat by following UPDATING.md in the gateway directory.\n"
+            "```"
+        )
+        bridge.atomic_write_json(UPDATE_NOTICE_FILE, {"notified": latest})
+        log("info", f"update notice sent: v{current} -> v{latest}")
 
     def _check_fail_fast(self) -> bool:
         """True if fail-fast triggered (process exits). Also used by unit tests."""
