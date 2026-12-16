@@ -104,6 +104,9 @@ NOTIFY_CHANNEL_ID = (
 # version. Set UPDATE_CHECK=0 in .env to disable; UPDATE_REPO overrides
 # the repository checked (owner/name).
 UPDATE_CHECK = ENV.get("UPDATE_CHECK", "1") != "0"
+# Presence/status shown under the bot's name in Discord. Override with
+# BOT_STATUS in .env; set it empty for no status at all.
+BOT_STATUS = ENV.get("BOT_STATUS", "👀 @mention me — I dare you").strip()
 UPDATE_REPO = ENV.get("UPDATE_REPO", "moccalatte/muse-discord-chat")
 
 HELP_TEXT = (
@@ -310,10 +313,11 @@ class GatewayBot(discord.Client):
         self._ever_connected = True
         self._disconnected_since = None
         log("info", f"online as {self.user} (id={self.user.id}), guilds={[g.name for g in self.guilds]}")
-        activity = discord.Activity(
-            type=discord.ActivityType.listening, name="mentions in channel"
-        )
-        await self.change_presence(activity=activity)
+        if BOT_STATUS:
+            await self.change_presence(
+                activity=discord.CustomActivity(name=BOT_STATUS[:128])
+            )
+            log("info", f"presence set: {BOT_STATUS[:128]}")
         asyncio.create_task(self._catchup())
 
     async def on_connect(self):

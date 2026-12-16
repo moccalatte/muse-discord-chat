@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.2.2 (2026-12-16): a status with some nerve
+
+- The bot's Discord status is now a custom status —
+  "👀 @mention me — I dare you" — instead of the flat
+  "Listening to mentions in channel". It says the same thing
+  (mention me to start) with a bit more personality.
+- Override it with `BOT_STATUS` in `.env` (see `.env.example`);
+  set it empty for no status at all. The applied status is
+  logged on startup (`presence set: ...`).
+
 ## v0.2.1 (2026-12-16): forum post titles follow the prompt
 
 - Mentioning the bot inside an existing thread or forum post now renames
