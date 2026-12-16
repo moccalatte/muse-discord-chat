@@ -117,11 +117,53 @@ async def test_ledger_and_outbox():
             print("OK outbox secret scan: held + failure record redacted")
 
 
+async def test_adopted_thread_rename():
+    # Prompt -> thread/forum-post title derivation.
+    name = bot.GatewayBot._thread_name_from_prompt
+    assert name("<@123> tes dari discord") == "tes dari discord"
+    assert name("<@!123>   multi\n line  prompt ") == "multi line prompt"
+    assert name("<@123>") == "Chat with Muse"
+    assert len(name("x" * 200)) == 100
+
+    class FakeThread:
+        def __init__(self, thread_name, fail=False):
+            self.id = 42
+            self.name = thread_name
+            self.fail = fail
+            self.edits = []
+
+        async def edit(self, name=None):
+            if self.fail:
+                raise RuntimeError("missing Manage Threads")
+            self.edits.append(name)
+            self.name = name
+
+    class FakeMessage:
+        content = "<@123> judul dari prompt"
+
+    b = bot.GatewayBot()
+    with mock.patch.object(bot, "log"):
+        # Forum post adopted with a starter title -> renamed to prompt.
+        forum_post = FakeThread("judul awal")
+        await b._rename_adopted_thread(forum_post, FakeMessage())
+        assert forum_post.edits == ["judul dari prompt"], forum_post.edits
+        # Already named after the prompt -> no edit (rename rate limit).
+        same = FakeThread("judul dari prompt")
+        await b._rename_adopted_thread(same, FakeMessage())
+        assert same.edits == []
+        # Rename failure is swallowed; the job must still go through.
+        broken = FakeThread("judul awal", fail=True)
+        await b._rename_adopted_thread(broken, FakeMessage())
+    print("OK adopted thread/forum rename: prompt title, no-op if same, "
+          "failure swallowed")
+
+
 async def amain():
     test_secret_scan()
     test_nonce()
     test_docx()
     await test_ledger_and_outbox()
+    await test_adopted_thread_rename()
     print("ALL TESTS PASSED")
 
 

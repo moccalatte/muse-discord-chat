@@ -120,6 +120,12 @@ here saves wasted work.
   ({"action":"rename", "thread_id": <id>, "name": "<topic, max 100
   chars>"}), rename the side chat to "Discord · <topic>", and update
   last_topic in the map.
+- Forum posts (kind == "forum_post"): the post title is the thread name.
+  The bot renames an adopted post to the prompt that mentioned it, but
+  on the first job in a forum post — and whenever the topic becomes
+  clear or changes — still issue the control rename above with the real
+  topic, even if last_topic already equals the trigger text (the title
+  may still be the starter title the user typed when creating the post).
 - /new (job.command == "new"): create a new side chat, archive the old
   thread (control archive: $DATA/control/archive-<job_id>.json
   {"action":"archive", "thread_id": <id>}), update the mapping, send

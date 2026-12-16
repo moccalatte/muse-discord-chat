@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.2.1 (2026-12-16): forum post titles follow the prompt
+
+- Mentioning the bot inside an existing thread or forum post now renames
+  it after your prompt — for a forum post that edits the post title —
+  matching threads the bot creates from a channel mention, which were
+  already named after the prompt. The rename is best-effort (a missing
+  Manage Threads permission logs a warning, never blocks the reply), and
+  the worker still renames later when the topic becomes clear or changes.
+- `worker-prompt.md`: on the first job in a forum post, issue the control
+  rename with the real topic even if `last_topic` equals the trigger
+  text, since the title may still be the starter title.
+
 ## v0.2.0 (2026-12-14): approval-card notices
 
 - The worker checks for pending Muse approval cards every run and

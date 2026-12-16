@@ -401,6 +401,12 @@ class GatewayBot(discord.Client):
                 "guild_id": message.guild.id if message.guild else None,
                 "created_at": datetime.now(timezone.utc).isoformat(),
             })
+            # A thread created from a channel mention is named after the
+            # prompt; an adopted thread (e.g. a forum post, whose title is
+            # the thread name) keeps whatever title it started with.
+            # Rename it to the prompt so both routes behave the same.
+            # The worker still renames later when the topic changes.
+            await self._rename_adopted_thread(channel, message)
         elif is_forum:
             return  # do not butt into forum chatter that is not for us
         else:
@@ -552,10 +558,28 @@ class GatewayBot(discord.Client):
         except discord.NotFound:
             return await message.channel.send(text, nonce=nonce, allowed_mentions=discord.AllowedMentions(everyone=False, roles=False))
 
+    @staticmethod
+    def _thread_name_from_prompt(content: str) -> str:
+        name = re.sub(r"<@!?\d+>", "", (content or "").strip()).strip()
+        name = " ".join(name.split())
+        return name[:100] if name else "Chat with Muse"
+
+    async def _rename_adopted_thread(self, thread, message: discord.Message):
+        """Name an adopted thread/forum post after the prompt that adopted
+        it. Best effort: a failed rename must never block the job."""
+        name = self._thread_name_from_prompt(message.content or "")
+        if name == thread.name:
+            return
+        try:
+            await thread.edit(name=name)
+            log("info", f"adopted thread {thread.id} renamed to {name!r}")
+        except Exception as exc:
+            log("warning",
+                f"rename adopted thread {thread.id} failed: "
+                f"{type(exc).__name__}: {exc}")
+
     async def _create_session_thread(self, message: discord.Message):
-        name = (message.content or "").strip()
-        name = re.sub(r"<@!?\d+>", "", name).strip()
-        name = name[:100] if name else "Chat with Muse"
+        name = self._thread_name_from_prompt(message.content or "")
         thread = None
         for duration in (10080, 1440):  # 10080 needs boost tier 2; fallback 1 day
             try:

@@ -87,8 +87,11 @@ Your Muse is the brain, woken on demand by a hook (5s poll) with a
 ## Features
 
 - **Thread per conversation** — mention in a channel, get a thread; replies
-  inside need no re-tagging. Each thread mirrors to a Muse side chat, so
-  context survives. `/new` starts fresh, `/done` closes, `/help` explains.
+  inside need no re-tagging. Mention inside an existing thread or forum
+  post and the bot adopts it, renaming it (the forum post title) after
+  your prompt, same as a thread it created. Each thread mirrors to a Muse
+  side chat, so context survives. `/new` starts fresh, `/done` closes,
+  `/help` explains.
 - **Burst coalescing** — send several short messages in a row; the bot waits
   for you to finish (8s quiet, 30s max) and your Muse answers once.
 - **Context included** — each job carries the last 8 channel messages, so
