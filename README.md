@@ -119,8 +119,8 @@ Your Muse is the brain, woken on demand by a hook (5s poll) with a
   never dies silently on an unseen card. The worker also prefers
   routes already covered by your standing grants, so fewer cards
   appear in the first place.
-- **A status with some nerve** — the bot shows
-  "👀 @mention me — I dare you" under its name in Discord.
+- **A status that points the way** — the bot shows
+  "👀 @mention me — for complete guidance type /help" under its name in Discord.
   Change it with `BOT_STATUS` in `.env`, or empty it for none.
 - **Self-check** — `doctor.py` prints OK/NOTE/PROBLEM lines with the fix
   for every problem, and `--wait-mention` proves the intake path live.

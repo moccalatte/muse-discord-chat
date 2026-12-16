@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.2.3 (2026-12-16): status points to /help
+
+- The bot's custom status now reads
+  "👀 @mention me — for complete guidance type /help", so the
+  status itself tells people how to start and where the full
+  guidance lives. `/help` is answered directly by the bot.
+- Still overridable with `BOT_STATUS` in `.env`; empty means
+  no status.
+
 ## v0.2.2 (2026-12-16): a status with some nerve
 
 - The bot's Discord status is now a custom status —

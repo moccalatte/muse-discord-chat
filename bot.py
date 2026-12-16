@@ -106,7 +106,7 @@ NOTIFY_CHANNEL_ID = (
 UPDATE_CHECK = ENV.get("UPDATE_CHECK", "1") != "0"
 # Presence/status shown under the bot's name in Discord. Override with
 # BOT_STATUS in .env; set it empty for no status at all.
-BOT_STATUS = ENV.get("BOT_STATUS", "👀 @mention me — I dare you").strip()
+BOT_STATUS = ENV.get("BOT_STATUS", "👀 @mention me — for complete guidance type /help").strip()
 UPDATE_REPO = ENV.get("UPDATE_REPO", "moccalatte/muse-discord-chat")
 
 HELP_TEXT = (
