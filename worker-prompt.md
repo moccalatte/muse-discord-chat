@@ -110,22 +110,25 @@ here saves wasted work.
   $DATA/sidechat_map.json: thread_id -> {chat_id, last_topic}.
 - FIRST STEP for each job, before answering: read sidechat_map.json.
   If the thread_id is not mapped yet, create a side chat
-  (context_mode fork, name "Discord · <first 100 chars of the trigger
-  message>") and write the mapping atomically (temp file, os.replace).
+  (context_mode fork, name "Discord · new thread") and write the mapping
+  atomically (temp file, os.replace). Never name anything after the raw
+  trigger message — a truncated prompt is a terrible title.
 - If the thread is already mapped: read that side chat so the thread's
   context connects, and forward the user's message plus your answer to
   it so the context is stored there.
-- After the work, if the topic changed from last_topic: write a control
-  rename file $DATA/control/rename-<job_id>.json
-  ({"action":"rename", "thread_id": <id>, "name": "<topic, max 100
-  chars>"}), rename the side chat to "Discord · <topic>", and update
-  last_topic in the map.
-- Forum posts (kind == "forum_post"): the post title is the thread name.
-  The bot renames an adopted post to the prompt that mentioned it, but
-  on the first job in a forum post — and whenever the topic becomes
-  clear or changes — still issue the control rename above with the real
-  topic, even if last_topic already equals the trigger text (the title
-  may still be the starter title the user typed when creating the post).
+- TITLES (mandatory): the bot never titles threads after the prompt (new
+  threads start as "New chat with Muse"; adopted forum posts keep their
+  starter title). Titling is your job. On the FIRST job in a thread or
+  forum post, and whenever the topic changes from last_topic, write a
+  control rename file $DATA/control/rename-<job_id>.json
+  ({"action":"rename", "thread_id": <id>, "name": "<title>"}), rename
+  the side chat to "Discord · <title>", and update last_topic in the map.
+  Title rules: short, concise English — 3 to 8 words, max 60 chars,
+  summarizing the intent, never copying or truncating the prompt, no
+  quotes, no trailing punctuation. Example: the prompt "cron muse
+  usecases masih jalan kan? pindahin ke thread discord ini aja
+  kedepannya, saya mau pensiunkan channel lama" becomes the title
+  "Move Muse use-cases cron here" — not the prompt cut at 100 chars.
 - /new (job.command == "new"): create a new side chat, archive the old
   thread (control archive: $DATA/control/archive-<job_id>.json
   {"action":"archive", "thread_id": <id>}), update the mapping, send

@@ -88,10 +88,11 @@ Your Muse is the brain, woken on demand by a hook (5s poll) with a
 
 - **Thread per conversation** — mention in a channel, get a thread; replies
   inside need no re-tagging. Mention inside an existing thread or forum
-  post and the bot adopts it, renaming it (the forum post title) after
-  your prompt, same as a thread it created. Each thread mirrors to a Muse
-  side chat, so context survives. `/new` starts fresh, `/done` closes,
-  `/help` explains.
+  post and the bot adopts it. Titles are written by your Muse, not the
+  bot: on the first job it renames the thread (the forum post title) to a
+  short, concise English title summarizing the topic — never your raw
+  prompt truncated. Each thread mirrors to a Muse side chat, so context
+  survives. `/new` starts fresh, `/done` closes, `/help` explains.
 - **Burst coalescing** — send several short messages in a row; the bot waits
   for you to finish (8s quiet, 30s max) and your Muse answers once.
 - **Context included** — each job carries the last 8 channel messages, so
@@ -119,6 +120,11 @@ Your Muse is the brain, woken on demand by a hook (5s poll) with a
   never dies silently on an unseen card. The worker also prefers
   routes already covered by your standing grants, so fewer cards
   appear in the first place.
+- **"Still working" notice** — the bot shows typing while Muse works;
+  if no reply has landed after 3 minutes, it posts one short, casual
+  note in the thread ("🛠️ Still on it…") so nobody wonders whether it
+  died. Change the delay or turn it off with `STILL_WORKING_SECONDS`
+  in `.env` (0 = off).
 - **A status that points the way** — the bot shows
   "👀 @mention me — for complete guidance type /help" under its name in Discord.
   Change it with `BOT_STATUS` in `.env`, or empty it for none.

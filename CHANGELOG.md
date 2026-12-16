@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.2.4 (2026-12-16): short English thread titles + "still working" notice
+
+- Thread and forum-post titles are no longer the raw prompt truncated at
+  100 chars (which mangled long prompts into unreadable titles). The bot
+  has no brain, so it no longer guesses: threads it creates start as
+  "New chat with Muse", adopted forum posts keep their starter title,
+  and the worker renames both to a short, concise English title (3–8
+  words, max 60 chars) on the first job and whenever the topic changes.
+- `worker-prompt.md`: titling is now a mandatory worker step with the
+  rules and an example; side chats are never named after the raw trigger
+  message either.
+- "Still working" notice: the bot shows typing while Muse works, and
+  if no reply has arrived after 3 minutes it posts one short, casual
+  note in the thread ("🛠️ Still on it — Muse is chewing through this
+  one, hang tight…", picked from a small rotating set) so people know
+  Muse is still on it instead of staring at a silent thread. Skipped
+  when the reply is already ready to send. Tune or disable with
+  `STILL_WORKING_SECONDS` in `.env` (0 = off). Typing now continues
+  past the notice, capped at 30 minutes.
+
 ## v0.2.3 (2026-12-16): status points to /help
 
 - The bot's custom status now reads

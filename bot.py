@@ -27,6 +27,7 @@ import asyncio
 import json
 import logging
 import os
+import random
 import re
 import sys
 import time
@@ -116,6 +117,7 @@ HELP_TEXT = (
     "• In a thread or DM, just write — I will reply.\n"
     "• Send several messages in a row — I wait until you are done, then reply once.\n"
     "• Send a file (PDF, etc.) — I read it.\n"
+    "• Taking a while? After ~3 minutes I post a short \"still working\" note so you know Muse is on it.\n"
     "Reactions:\n"
     "• 👀 = your message was received and is being processed\n"
     "• ✅ = the reply has been sent\n"
@@ -152,9 +154,29 @@ BURST_MAX_SECONDS = 30
 HISTORY_LIMIT = 8
 HISTORY_TEXT_MAX = 300
 
-# The typing indicator stops after 3 minutes (muse-discord); 👀 remains
-# the processing marker for longer tasks.
-TYPING_MAX_SECONDS = 180
+# Typing indicator + "still working" notice: the bot shows typing while
+# Muse works. If no reply has arrived after STILL_WORKING_AFTER_SECONDS
+# (default 3 minutes), the bot posts one short, casual notice in the
+# thread so people know Muse is still on it instead of staring at a
+# silent thread wondering whether it died. Set STILL_WORKING_SECONDS=0
+# in .env to disable the notice; any other value changes the delay.
+# Typing itself stops after TYPING_MAX_SECONDS; 👀 remains the marker
+# for very long tasks.
+def _still_working_seconds() -> int:
+    raw = ENV.get("STILL_WORKING_SECONDS", "180").strip()
+    return int(raw) if raw.isdigit() else 180
+
+
+STILL_WORKING_AFTER_SECONDS = _still_working_seconds()
+TYPING_MAX_SECONDS = 1800  # 30-minute cap; the notice fires long before
+STILL_WORKING_MESSAGES = (
+    "🛠️ Still on it — Muse is chewing through this one, hang tight…",
+    "🧠 Brain's cooking, not frozen. Give it a little longer…",
+    "⏳ Still working on it — good answers take a sec, hang tight!",
+    "🔍 Digging into it… Muse hasn't forgotten you, promise.",
+    "☕ Taking a bit longer than usual — still on the case!",
+    "🐢 Slow and steady… Muse is still working on your request.",
+)
 
 # Extracted attachment text is capped at this size in the job JSON (the
 # full file remains at local_path / extracted_text_path).
@@ -405,12 +427,11 @@ class GatewayBot(discord.Client):
                 "guild_id": message.guild.id if message.guild else None,
                 "created_at": datetime.now(timezone.utc).isoformat(),
             })
-            # A thread created from a channel mention is named after the
-            # prompt; an adopted thread (e.g. a forum post, whose title is
-            # the thread name) keeps whatever title it started with.
-            # Rename it to the prompt so both routes behave the same.
-            # The worker still renames later when the topic changes.
-            await self._rename_adopted_thread(channel, message)
+            # Do NOT rename an adopted thread/forum post here. The bot has
+            # no brain: naming it after the raw prompt just truncates the
+            # prompt at 100 chars, which reads terribly. The worker (Muse)
+            # renames it to a short, concise English title on the first job
+            # via a control rename file; until then the starter title stays.
         elif is_forum:
             return  # do not butt into forum chatter that is not for us
         else:
@@ -562,28 +583,16 @@ class GatewayBot(discord.Client):
         except discord.NotFound:
             return await message.channel.send(text, nonce=nonce, allowed_mentions=discord.AllowedMentions(everyone=False, roles=False))
 
-    @staticmethod
-    def _thread_name_from_prompt(content: str) -> str:
-        name = re.sub(r"<@!?\d+>", "", (content or "").strip()).strip()
-        name = " ".join(name.split())
-        return name[:100] if name else "Chat with Muse"
-
-    async def _rename_adopted_thread(self, thread, message: discord.Message):
-        """Name an adopted thread/forum post after the prompt that adopted
-        it. Best effort: a failed rename must never block the job."""
-        name = self._thread_name_from_prompt(message.content or "")
-        if name == thread.name:
-            return
-        try:
-            await thread.edit(name=name)
-            log("info", f"adopted thread {thread.id} renamed to {name!r}")
-        except Exception as exc:
-            log("warning",
-                f"rename adopted thread {thread.id} failed: "
-                f"{type(exc).__name__}: {exc}")
+    # Placeholder name for a thread the bot creates from a channel mention.
+    # Deliberately NOT derived from the prompt: truncating a long prompt at
+    # 100 chars makes an ugly title, and the bot cannot summarize or
+    # translate. The worker renames the thread to a short, concise English
+    # title on the first job (control rename file); if that never happens,
+    # a clean placeholder beats a mangled prompt.
+    PLACEHOLDER_THREAD_NAME = "New chat with Muse"
 
     async def _create_session_thread(self, message: discord.Message):
-        name = self._thread_name_from_prompt(message.content or "")
+        name = self.PLACEHOLDER_THREAD_NAME
         thread = None
         for duration in (10080, 1440):  # 10080 needs boost tier 2; fallback 1 day
             try:
@@ -711,13 +720,42 @@ class GatewayBot(discord.Client):
 
     def _start_typing(self, job_id: str, target) -> None:
         async def typing_loop():
-            deadline = datetime.now(timezone.utc) + timedelta(seconds=TYPING_MAX_SECONDS)
-            while datetime.now(timezone.utc) < deadline:
+            started = time.monotonic()
+            notice_done = not STILL_WORKING_AFTER_SECONDS
+            while True:
+                elapsed = time.monotonic() - started
+                if elapsed >= TYPING_MAX_SECONDS and notice_done:
+                    return
                 if (OUTBOX_DONE / f"{job_id}.json").exists() or (OUTBOX_FAILED / f"{job_id}.json").exists():
                     return
+                if not notice_done and elapsed >= STILL_WORKING_AFTER_SECONDS:
+                    notice_done = True
+                    # A ready outbox means the reply is about to land;
+                    # a "still working" notice right before it is noise.
+                    if not (OUTBOX / f"{job_id}.json").exists():
+                        try:
+                            await target.send(
+                                random.choice(STILL_WORKING_MESSAGES),
+                                nonce=bridge.make_nonce(f"still-{job_id}"),
+                                allowed_mentions=discord.AllowedMentions(
+                                    everyone=False, roles=False),
+                            )
+                            log("info", f"still-working notice sent job={job_id} "
+                                        f"after {elapsed:.0f}s")
+                        except Exception as exc:
+                            log("warning", f"still-working notice failed "
+                                           f"job={job_id}: {exc}")
+                    continue
+                # Wake up in time to send the notice on schedule instead
+                # of up to 9 seconds late.
+                nap = 9
+                if not notice_done:
+                    nap = min(9, max(0.1, STILL_WORKING_AFTER_SECONDS - elapsed))
                 try:
                     async with target.typing():
-                        await asyncio.sleep(9)
+                        await asyncio.sleep(nap)
+                except asyncio.CancelledError:
+                    raise
                 except Exception:
                     await asyncio.sleep(5)
         task = asyncio.create_task(typing_loop())

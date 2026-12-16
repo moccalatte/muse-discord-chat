@@ -117,45 +117,111 @@ async def test_ledger_and_outbox():
             print("OK outbox secret scan: held + failure record redacted")
 
 
-async def test_adopted_thread_rename():
-    # Prompt -> thread/forum-post title derivation.
-    name = bot.GatewayBot._thread_name_from_prompt
-    assert name("<@123> tes dari discord") == "tes dari discord"
-    assert name("<@!123>   multi\n line  prompt ") == "multi line prompt"
-    assert name("<@123>") == "Chat with Muse"
-    assert len(name("x" * 200)) == 100
+async def test_thread_titles():
+    # The bot must never turn a raw prompt into a thread/forum title:
+    # truncating at 100 chars produced mangled titles. New threads get a
+    # clean placeholder; the worker renames to a short English title.
+    assert bot.GatewayBot.PLACEHOLDER_THREAD_NAME == "New chat with Muse"
+    assert not hasattr(bot.GatewayBot, "_thread_name_from_prompt")
+    assert not hasattr(bot.GatewayBot, "_rename_adopted_thread")
+
+    # A thread created from a channel mention uses the placeholder, even
+    # for a long prompt.
+    created = {}
 
     class FakeThread:
-        def __init__(self, thread_name, fail=False):
-            self.id = 42
-            self.name = thread_name
-            self.fail = fail
-            self.edits = []
+        id = 42
+        name = None
 
-        async def edit(self, name=None):
-            if self.fail:
-                raise RuntimeError("missing Manage Threads")
-            self.edits.append(name)
-            self.name = name
+        async def join(self):
+            pass
 
     class FakeMessage:
-        content = "<@123> judul dari prompt"
+        id = 7
+        guild = None
+        channel = type("C", (), {"id": 9})()
+        content = ("<@123> cron muse usecases masih jalan kan? pindahin ke "
+                   "thread discord ini aja kedepannya, saya mau pensiunkan "
+                   "channel lama")
+
+        async def create_thread(self, name=None, auto_archive_duration=None):
+            created["name"] = name
+            return FakeThread()
 
     b = bot.GatewayBot()
-    with mock.patch.object(bot, "log"):
-        # Forum post adopted with a starter title -> renamed to prompt.
-        forum_post = FakeThread("judul awal")
-        await b._rename_adopted_thread(forum_post, FakeMessage())
-        assert forum_post.edits == ["judul dari prompt"], forum_post.edits
-        # Already named after the prompt -> no edit (rename rate limit).
-        same = FakeThread("judul dari prompt")
-        await b._rename_adopted_thread(same, FakeMessage())
-        assert same.edits == []
-        # Rename failure is swallowed; the job must still go through.
-        broken = FakeThread("judul awal", fail=True)
-        await b._rename_adopted_thread(broken, FakeMessage())
-    print("OK adopted thread/forum rename: prompt title, no-op if same, "
-          "failure swallowed")
+    with mock.patch.object(bot, "log"), \
+            mock.patch.object(bot, "_save_session"):
+        thread = await b._create_session_thread(FakeMessage())
+    assert thread is not None
+    assert created["name"] == "New chat with Muse", created
+    print("OK thread titles: placeholder only, prompt never becomes title")
+
+
+async def test_still_working():
+    # After the delay with no reply, exactly one casual notice is posted;
+    # a ready outbox (reply about to land) or STILL_WORKING_SECONDS=0
+    # means no notice at all.
+    class FakeTyping:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    class FakeTarget:
+        def __init__(self):
+            self.sent = []
+
+        def typing(self):
+            return FakeTyping()
+
+        async def send(self, content, **kwargs):
+            self.sent.append(content)
+
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        dirs = {name: base / name for name in ("outbox", "done", "failed")}
+        for d in dirs.values():
+            d.mkdir()
+        patches = [
+            mock.patch.object(bot, "log"),
+            mock.patch.object(bot, "OUTBOX", dirs["outbox"]),
+            mock.patch.object(bot, "OUTBOX_DONE", dirs["done"]),
+            mock.patch.object(bot, "OUTBOX_FAILED", dirs["failed"]),
+            mock.patch.object(bot, "STILL_WORKING_AFTER_SECONDS", 1),
+            mock.patch.object(bot, "TYPING_MAX_SECONDS", 60),
+        ]
+        for p in patches:
+            p.start()
+        try:
+            b = bot.GatewayBot()
+            # 1. No reply within the delay -> one notice, never two.
+            target = FakeTarget()
+            b._start_typing("job1", target)
+            await asyncio.sleep(2.5)
+            assert len(target.sent) == 1, target.sent
+            assert target.sent[0] in bot.STILL_WORKING_MESSAGES
+            b._stop_typing("job1")
+            # 2. Reply already ready before the delay -> silence.
+            (dirs["outbox"] / "job2.json").write_text("{}")
+            target = FakeTarget()
+            b._start_typing("job2", target)
+            await asyncio.sleep(1.8)
+            assert target.sent == [], target.sent
+            b._stop_typing("job2")
+            # 3. Disabled -> silence.
+            with mock.patch.object(bot, "STILL_WORKING_AFTER_SECONDS", 0):
+                target = FakeTarget()
+                b._start_typing("job3", target)
+                await asyncio.sleep(1.5)
+                assert target.sent == [], target.sent
+                b._stop_typing("job3")
+            await asyncio.sleep(0.1)
+        finally:
+            for p in patches:
+                p.stop()
+    print("OK still-working: one notice after delay, silent when reply "
+          "ready or disabled")
 
 
 async def amain():
@@ -163,7 +229,8 @@ async def amain():
     test_nonce()
     test_docx()
     await test_ledger_and_outbox()
-    await test_adopted_thread_rename()
+    await test_thread_titles()
+    await test_still_working()
     print("ALL TESTS PASSED")
 
 
