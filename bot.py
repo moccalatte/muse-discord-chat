@@ -54,6 +54,8 @@ CONTROL_DONE = DATA / "control_done"
 SESSIONS_FILE = DATA / "sessions.json"
 PROCESSED_FILE = DATA / "processed_ids.json"
 SENT_LEDGER_FILE = DATA / "sent_ledger.json"
+RENAMED_FILE = DATA / "renamed_threads.json"
+SIDECHAT_MAP_FILE = DATA / "sidechat_map.json"
 UPDATE_NOTICE_FILE = DATA / "update_notice.json"
 VERSION_FILE = BASE / "VERSION"
 LOG_FILE = DATA / "gateway.log"
@@ -150,7 +152,7 @@ BURST_QUIET_SECONDS = 8
 BURST_MAX_SECONDS = 30
 
 # Context history: the last 8 messages before the trigger ride along in
-# the job JSON (text truncated to 300 chars), following muse-discord.
+# the job JSON (text truncated to 300 chars).
 HISTORY_LIMIT = 8
 HISTORY_TEXT_MAX = 300
 
@@ -279,6 +281,58 @@ def _delete_session(thread_id: int) -> None:
         sessions.pop(str(thread_id), None)
         return sessions
     _update_state(SESSIONS_FILE, {}, mutate)
+
+
+# Rename-once ledger. A thread/forum-post title is set exactly once, on
+# the first job; after that the title belongs to the user organizing
+# their forum, and later renames only disturb that organization.
+# Workers used to rename on every judged topic change (observed: 31
+# renames across 12 threads, one thread renamed 11 times), so the rule
+# is enforced here deterministically, not left to worker judgment:
+# the first rename control file for a thread applies, later ones are
+# skipped and logged. /new creates a new thread_id, which naturally
+# earns its own single rename.
+def _seed_renamed_threads() -> list:
+    """One-time migration, only when renamed_threads.json is absent:
+    every thread already renamed (control_done history) or already
+    mirrored with a topic (sidechat_map) counts as renamed, so the
+    fix stops further renames immediately. Never re-seed afterwards:
+    a new thread enters sidechat_map before its first rename, and
+    re-seeding would wrongly mark it renamed before it is titled."""
+    seeded: set[str] = set()
+    for path in CONTROL_DONE.glob("rename-*.json"):
+        data = bridge.read_json(path, None)
+        if isinstance(data, dict) and data.get("thread_id"):
+            seeded.add(str(data["thread_id"]))
+    sidechat_map = bridge.read_json(SIDECHAT_MAP_FILE, {})
+    if isinstance(sidechat_map, dict):
+        seeded.update(str(tid) for tid in sidechat_map.keys())
+    result = sorted(seeded)
+    bridge.atomic_write_json(RENAMED_FILE, result)
+    log("info", f"renamed_threads seeded with {len(result)} already-titled "
+                "thread(s); titles are now set once per thread")
+    return result
+
+
+def _renamed_threads() -> list:
+    if not RENAMED_FILE.exists():
+        return _seed_renamed_threads()
+    data = _read_state(RENAMED_FILE, [])
+    return [str(i) for i in data] if isinstance(data, list) else []
+
+
+def _already_renamed(thread_id) -> bool:
+    return str(thread_id) in _renamed_threads()
+
+
+def _mark_renamed(thread_id) -> None:
+    _renamed_threads()  # ensure the one-time seed exists first
+    def mutate(ids):
+        ids = [str(i) for i in (ids or [])]
+        if str(thread_id) not in ids:
+            ids.append(str(thread_id))
+        return ids
+    _update_state(RENAMED_FILE, [], mutate)
 
 
 # --- egress proxy ------------------------------------------------------------
@@ -629,6 +683,12 @@ class GatewayBot(discord.Client):
                 "local_path": str(local),
             }
             try:
+                # Cap downloads: an unbounded save lets one huge file
+                # fill the disk. The job still goes through with an
+                # error entry the worker can explain.
+                if att.size and att.size > 100 * 1024 * 1024:
+                    raise ValueError(
+                        f"attachment too large ({att.size // (1024*1024)} MiB > 100 MiB cap)")
                 await att.save(local)
                 log("info", f"attachment downloaded job={job_id} file={att.filename} size={att.size}")
                 await self._enrich_attachment(entry, local)
@@ -756,6 +816,8 @@ class GatewayBot(discord.Client):
                         await asyncio.sleep(nap)
                 except asyncio.CancelledError:
                     raise
+                except (discord.Forbidden, discord.NotFound):
+                    return  # target gone or no access; typing will never work
                 except Exception:
                     await asyncio.sleep(5)
         task = asyncio.create_task(typing_loop())
@@ -803,8 +865,35 @@ class GatewayBot(discord.Client):
                             if self.user in msg.mentions and msg.thread is None:
                                 await self.process_message(msg, burst=False)
                                 done += 1
+                    except discord.Forbidden:
+                        continue  # private channel we cannot read; expected, stay quiet
                     except Exception as exc:
                         log("warning", f"catchup channel {channel.id} failed: {exc}")
+                # Active threads incl. forum posts: a forum post tagging
+                # the bot while it was offline is not a text channel and
+                # not yet a session, so without this scan it was missed
+                # forever. Session threads are handled below.
+                sessions = _read_state(SESSIONS_FILE, {})
+                for thread in guild.threads:
+                    if done >= cap:
+                        break
+                    if str(thread.id) in sessions:
+                        continue
+                    try:
+                        async for msg in thread.history(limit=20, after=cutoff, oldest_first=True):
+                            if done >= cap:
+                                break
+                            if msg.author.bot or msg.author.id not in ALLOWED_USER_IDS:
+                                continue
+                            if _is_processed(msg.id):
+                                continue
+                            if self.user in msg.mentions:
+                                await self.process_message(msg, burst=False)
+                                done += 1
+                    except discord.Forbidden:
+                        continue
+                    except Exception as exc:
+                        log("warning", f"catchup thread {thread.id} failed: {exc}")
             # New messages in session threads.
             for thread_id in list(_read_state(SESSIONS_FILE, {}).keys()):
                 if done >= cap:
@@ -901,6 +990,21 @@ class GatewayBot(discord.Client):
         await asyncio.sleep(300)  # first check 5 minutes after startup
 
     async def _check_for_update(self):
+        # Persist the last check time: without it every restart checks
+        # again 5 minutes after boot, and frequent restarts burn the
+        # unauthenticated GitHub rate limit (observed HTTP 403s), after
+        # which no update notice can ever get through.
+        state = _read_state(UPDATE_NOTICE_FILE, {})
+        if not isinstance(state, dict):
+            state = {}
+        try:
+            last_check = float(state.get("last_check") or 0)
+        except (TypeError, ValueError):
+            last_check = 0
+        if time.time() - last_check < 6 * 3600:
+            return
+        state["last_check"] = int(time.time())
+        bridge.atomic_write_json(UPDATE_NOTICE_FILE, state)
         try:
             current = VERSION_FILE.read_text(encoding="utf-8").strip()
         except OSError:
@@ -917,13 +1021,14 @@ class GatewayBot(discord.Client):
                          "User-Agent": "muse-discord-chat"},
             ) as resp:
                 if resp.status != 200:
-                    log("warning", f"update check: GitHub returned {resp.status}")
+                    log("warning", f"update check: GitHub returned {resp.status}"
+                                   + (" (rate limited; will retry in 6h)"
+                                      if resp.status in (403, 429) else ""))
                     return
                 release = await resp.json()
         latest = str(release.get("tag_name", "")).lstrip("v")
         if not latest or _version_tuple(latest) <= _version_tuple(current):
             return
-        state = _read_state(UPDATE_NOTICE_FILE, {})
         if state.get("notified") == latest:
             return  # already told the owner about this version
         owner_id = sorted(ALLOWED_USER_IDS)[0]
@@ -936,7 +1041,8 @@ class GatewayBot(discord.Client):
             "Update muse-discord-chat by following UPDATING.md in the gateway directory.\n"
             "```"
         )
-        bridge.atomic_write_json(UPDATE_NOTICE_FILE, {"notified": latest})
+        state["notified"] = latest
+        bridge.atomic_write_json(UPDATE_NOTICE_FILE, state)
         log("info", f"update notice sent: v{current} -> v{latest}")
 
     def _check_fail_fast(self) -> bool:
@@ -969,8 +1075,8 @@ class GatewayBot(discord.Client):
                 data = bridge.read_json(path, None)
                 if not isinstance(data, dict):
                     raise ValueError("control JSON is corrupt / not an object")
-                await self._apply_control(data)
-                log("info", f"control {path.name} applied: {data.get('action')}")
+                result = await self._apply_control(data)
+                log("info", f"control {path.name} applied: {data.get('action')} ({result})")
             except Exception as exc:
                 log("error", f"control {path.name} failed: {type(exc).__name__}: {exc}")
             finally:
@@ -980,11 +1086,19 @@ class GatewayBot(discord.Client):
                 except OSError as exc:
                     log("error", f"control {path.name} could not be moved to control_done: {exc}")
 
-    async def _apply_control(self, data: dict):
+    async def _apply_control(self, data: dict) -> str:
         action = data.get("action")
         thread_id = data.get("thread_id")
         if not thread_id:
             raise ValueError("control without thread_id")
+        if action == "rename" and _already_renamed(thread_id):
+            # Titles are set once per thread (see rename-once ledger).
+            # Not an error: the file is consumed to control_done so a
+            # worker that still emits topic-change renames cannot
+            # disturb a forum the user has organized.
+            log("info", f"rename skipped thread={thread_id}: already titled "
+                        "once, keeping the existing title")
+            return "rename skipped, already titled once"
         thread = self.get_channel(int(thread_id))
         if thread is None:
             try:
@@ -1004,6 +1118,10 @@ class GatewayBot(discord.Client):
             except discord.NotFound:
                 _delete_session(int(thread_id))
                 raise PermanentFail("target gone (10003/10008), session deleted")
+            # Mark only after Discord accepted the rename: a rejected
+            # first rename must not burn the thread's one title.
+            _mark_renamed(thread_id)
+            return f"renamed to {name!r}"
         elif action == "archive":
             try:
                 await thread.edit(archived=True)
@@ -1013,6 +1131,7 @@ class GatewayBot(discord.Client):
             except discord.NotFound:
                 _delete_session(int(thread_id))
                 raise PermanentFail("target gone (10003/10008), session deleted")
+            return "archived"
         else:
             raise ValueError(f"unknown control action: {action!r}")
 
@@ -1040,6 +1159,20 @@ class GatewayBot(discord.Client):
         content = job.get("content") or ""
         embeds_raw = job.get("embeds") or []
         files_raw = job.get("files") or []
+        # Malformed shapes must fail the outbox once, not raise here and
+        # be retried every 5 seconds forever (the poll loop only logs).
+        if not isinstance(content, str):
+            content = str(content)
+        if not isinstance(embeds_raw, list) or not isinstance(files_raw, list):
+            await self._fail_outbox(path, job_id, job, "embeds/files is not a list")
+            return
+        embeds_raw = [e for e in embeds_raw if isinstance(e, dict)]
+        files_raw = [f for f in files_raw if isinstance(f, dict)]
+        target_raw = job.get("target_channel_id") or job.get("thread_id")
+        if target_raw is not None and not str(target_raw).isdigit():
+            await self._fail_outbox(path, job_id, job,
+                                    f"target_channel_id is not a numeric id: {target_raw!r}")
+            return
         if not content and not embeds_raw and not files_raw:
             await self._fail_outbox(path, job_id, job, "outbox payload is empty (no text/embed/file)")
             return
@@ -1117,6 +1250,17 @@ class GatewayBot(discord.Client):
                     raise PermanentFail(
                         f"file {f.get('filename')} exceeds the {limit_bytes // (1024*1024)} MiB upload limit (tier {tier})"
                     )
+                # Scan small file CONTENTS too, not just the filename:
+                # attaching a copy of a secrets file must be held the
+                # same way secret-bearing text is.
+                if Path(local).stat().st_size <= 2 * 1024 * 1024:
+                    body = Path(local).read_bytes().decode("utf-8", "ignore")
+                    hit = bridge.scan_secrets(
+                        [(f"files content {f.get('filename')}", body)], TOKEN)
+                    if hit:
+                        raise PermanentFail(
+                            "reply file held by secret scan "
+                            f"(secret pattern detected in {hit})")
                 files.append(discord.File(local, filename=f.get("filename") or Path(local).name))
             for i in range(0, len(files), bridge.MAX_FILES_PER_MESSAGE):
                 file_groups.append(files[i:i + bridge.MAX_FILES_PER_MESSAGE])
@@ -1246,8 +1390,21 @@ class GatewayBot(discord.Client):
                     tried_50035 = True
                     log("warning", f"50035 job={job_id}, trimming embeds + splitting text then retrying once")
                     embeds = []
-                    if content:
-                        content = bridge.split_message(content, 1500)[0]
+                    if content and len(content) > 1500:
+                        # Send EVERY chunk: keeping only the first 1500
+                        # chars silently dropped the rest of the reply.
+                        chunks = bridge.split_message(content, 1500)
+                        sent = None
+                        for heal_idx, chunk in enumerate(chunks):
+                            sent = await target.send(
+                                chunk,
+                                files=files or None if heal_idx == 0 else None,
+                                nonce=bridge.make_nonce(
+                                    f"{job_id}-{index}-heal", heal_idx),
+                                allowed_mentions=mentions,
+                            )
+                        return sent
+                    content = content[:1500] if content else content
                     continue
                 raise PermanentFail(f"HTTP {status} code={code}: {exc}")
 

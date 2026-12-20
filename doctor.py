@@ -144,9 +144,14 @@ def check_queues() -> None:
     if age is not None and age > 600:
         problem(f"an outbox reply has waited {age / 60:.0f} minutes — the bot is not sending",
                 "check the service and data/gateway.log")
+    age = oldest_age(DATA / "control")
+    if age is not None and age > 600:
+        problem(f"a control file has waited {age / 60:.0f} minutes — the bot is not applying it",
+                "check the service and data/gateway.log")
 
     for name in ("sessions.json", "processed_ids.json", "sent_ledger.json",
-                 "approval_notice.json"):
+                 "approval_notice.json", "renamed_threads.json",
+                 "sidechat_map.json", "update_notice.json"):
         path = DATA / name
         if path.exists():
             try:

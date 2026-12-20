@@ -118,11 +118,17 @@ here saves wasted work.
   it so the context is stored there.
 - TITLES (mandatory): the bot never titles threads after the prompt (new
   threads start as "New chat with Muse"; adopted forum posts keep their
-  starter title). Titling is your job. On the FIRST job in a thread or
-  forum post, and whenever the topic changes from last_topic, write a
-  control rename file $DATA/control/rename-<job_id>.json
+  starter title). Titling is your job, but ONLY ONCE: on the FIRST job in
+  a thread or forum post, write a control rename file
+  $DATA/control/rename-<job_id>.json
   ({"action":"rename", "thread_id": <id>, "name": "<title>"}), rename
   the side chat to "Discord · <title>", and update last_topic in the map.
+  NEVER rename the Discord thread/forum post again on later jobs, even
+  when the topic changes — after the first title, the title belongs to
+  the user organizing their forum, and renaming it disturbs that
+  organization. (The bot also enforces this: later rename files for an
+  already-titled thread are skipped.) The mirror side chat MAY still be
+  renamed as the topic evolves; that does not touch Discord.
   Title rules: short, concise English — 3 to 8 words, max 60 chars,
   summarizing the intent, never copying or truncating the prompt, no
   quotes, no trailing punctuation. Example: the prompt "cron muse

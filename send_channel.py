@@ -64,6 +64,7 @@ async def main():
 
     intents = discord.Intents.default()
     client = discord.Client(intents=intents, proxy=_proxy_url(), proxy_auth=None)
+    outcome: dict = {}
 
     @client.event
     async def on_ready():
@@ -71,19 +72,25 @@ async def main():
             channel = client.get_channel(args.channel_id)
             if channel is None:
                 channel = await client.fetch_channel(args.channel_id)
-            for chunk in bridge.split_message(text):
+            chunks = bridge.split_message(text)
+            for chunk in chunks:
                 await channel.send(
                     chunk,
                     allowed_mentions=discord.AllowedMentions(everyone=False, roles=False),
                 )
-            print(f"sent to channel {args.channel_id} ({len(bridge.split_message(text))} messages)")
+            print(f"sent to channel {args.channel_id} ({len(chunks)} messages)")
         except Exception as exc:
-            print(f"send failed: {type(exc).__name__}: {exc}", file=sys.stderr)
-            raise SystemExit(1)
+            # Record, do not raise SystemExit here: inside an event
+            # handler it can be swallowed and the process exits 0,
+            # making callers believe the notice was sent.
+            outcome["error"] = f"{type(exc).__name__}: {exc}"
         finally:
             await client.close()
 
     await client.start(TOKEN)
+    if "error" in outcome:
+        print(f"send failed: {outcome['error']}", file=sys.stderr)
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

@@ -21,6 +21,7 @@ import json
 import os
 import re
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 
@@ -118,11 +119,24 @@ def read_json(path: str | Path, default):
 
 def atomic_update_json(path: str | Path, default, mutate):
     """Read + mutate + atomic write under lock. `mutate` receives and
-    returns the modified dict/list."""
+    returns the modified dict/list. If the existing file is corrupt,
+    it is preserved as <name>.corrupt-<epoch> instead of being silently
+    overwritten with the default (which would lose e.g. all sessions)."""
     path = Path(path)
     lock_path = path.with_suffix(path.suffix + ".lock")
     with file_lock(lock_path):
-        data = read_json(path, default)
+        data = default
+        if path.exists():
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    data = json.load(fh)
+            except (OSError, ValueError):
+                backup = path.with_name(
+                    f"{path.name}.corrupt-{int(time.time())}")
+                try:
+                    os.replace(path, backup)
+                except OSError:
+                    pass
         data = mutate(data)
         atomic_write_json(path, data)
         return data
@@ -134,15 +148,7 @@ def _split_hard(text: str, limit: int) -> list[str]:
     return [text[i:i + limit] for i in range(0, len(text), limit)] or [""]
 
 
-def split_message(text: str, limit: int = MAX_MESSAGE_LEN) -> list[str]:
-    """Split text into chunks <= limit: at newlines, then spaces, then
-    hard cuts. Multiple chunks get an ' (i/n)' marker and stay
-    <= limit (the marker is counted)."""
-    if not text:
-        return [""]
-    if len(text) <= limit:
-        return [text]
-    # Stage 1: rough split at newlines / spaces with a provisional limit.
+def _split_plain(text: str, limit: int) -> list[str]:
     chunks: list[str] = []
     rest = text
     while len(rest) > limit:
@@ -157,22 +163,39 @@ def split_message(text: str, limit: int = MAX_MESSAGE_LEN) -> list[str]:
             break
     if rest:
         chunks.append(rest)
-    # Stage 2: if any chunk is still > limit (a very long word),
-    # hard-cut it.
     final: list[str] = []
     for chunk in chunks:
         final.extend(_split_hard(chunk, limit) if len(chunk) > limit else [chunk])
-    if len(final) == 1:
-        return final
-    # Stage 3: add (i/n) markers; if a marker pushes a chunk over the
-    # limit, trim its tail.
-    n = len(final)
-    out: list[str] = []
-    for i, chunk in enumerate(final, 1):
-        suffix = f" ({i}/{n})"
-        room = limit - len(suffix)
-        out.append(chunk[:room] + suffix if len(chunk) > room else chunk + suffix)
-    return out
+    return final
+
+
+def split_message(text: str, limit: int = MAX_MESSAGE_LEN) -> list[str]:
+    """Split text into chunks <= limit: at newlines, then spaces, then
+    hard cuts. Multiple chunks get an ' (i/n)' marker and stay
+    <= limit (the marker is counted). Content is never trimmed to make
+    room for the marker — the split is redone with the marker width
+    reserved, so no characters are lost."""
+    if not text:
+        return [""]
+    if len(text) <= limit:
+        return [text]
+    chunks = _split_plain(text, limit)
+    if len(chunks) == 1:
+        return chunks
+    # Reserve room for the widest marker, e.g. " (12/12)". Reserving
+    # can itself push the chunk count across a digit boundary
+    # (9 -> 10 chunks widens the marker by 2), so iterate until the
+    # count — and therefore the marker width — is stable; otherwise
+    # chunks can come out 1-2 chars over the limit.
+    while True:
+        reserve = len(f" ({len(chunks)}/{len(chunks)})")
+        resplit = _split_plain(text, limit - reserve)
+        if len(resplit) == len(chunks):
+            chunks = resplit
+            break
+        chunks = resplit
+    n = len(chunks)
+    return [f"{chunk} ({i}/{n})" for i, chunk in enumerate(chunks, 1)]
 
 
 # --- embed -------------------------------------------------------------------
@@ -248,6 +271,32 @@ def fit_embeds(embeds) -> list[dict]:
                 continue
             break
         out.append({k: v for k, v in emb.items() if v is not None and v != []})
+    # Discord's 6000-char cap is per MESSAGE, summed over all embeds —
+    # trimming each embed to 6000 individually still leaves an invalid
+    # payload when several large embeds ride together (observed: three
+    # 4000-char descriptions fitted to 12003 total). Trim across the
+    # whole set, largest description first; drop trailing embeds last.
+    while out and sum(_embed_len(e) for e in out) > MAX_EMBED_TOTAL:
+        target = max(out, key=lambda e: len(e.get("description") or ""))
+        desc = target.get("description") or ""
+        if len(desc) > 100:
+            target["description"] = _trim(desc, len(desc) - 500)
+            continue
+        trimmed = False
+        for emb in out:
+            for field in emb.get("fields") or []:
+                if len(field["value"]) > 100:
+                    field["value"] = _trim(field["value"], len(field["value"]) - 200)
+                    trimmed = True
+                    break
+            if trimmed:
+                break
+        if trimmed:
+            continue
+        if len(out) > 1:
+            out.pop()
+            continue
+        break
     return out
 
 

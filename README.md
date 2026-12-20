@@ -91,8 +91,11 @@ Your Muse is the brain, woken on demand by a hook (5s poll) with a
   post and the bot adopts it. Titles are written by your Muse, not the
   bot: on the first job it renames the thread (the forum post title) to a
   short, concise English title summarizing the topic — never your raw
-  prompt truncated. Each thread mirrors to a Muse side chat, so context
-  survives. `/new` starts fresh, `/done` closes, `/help` explains.
+  prompt truncated, and never again after that: titles are set exactly
+  once, so a forum you have organized is never disturbed by later
+  prompts (the bot skips any later rename). Each thread mirrors to a
+  Muse side chat, so context survives. `/new` starts fresh, `/done`
+  closes, `/help` explains.
 - **Burst coalescing** — send several short messages in a row; the bot waits
   for you to finish (8s quiet, 30s max) and your Muse answers once.
 - **Context included** — each job carries the last 8 channel messages, so

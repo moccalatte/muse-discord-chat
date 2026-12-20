@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.2.5 (2026-12-20): titles set once + audit bug fixes
+
+- **Titles are set exactly once.** The worker used to rename the
+  thread/forum-post title on every judged topic change (observed: one
+  thread renamed 11 times), disturbing users who organize their forums
+  by title. Now the bot enforces rename-once deterministically
+  (`data/renamed_threads.json` ledger, seeded from rename history +
+  mirror map on first run): the first rename applies, later rename
+  files for the same thread are skipped and logged. Worker prompt
+  updated to match; mirror side chats may still be renamed.
+- Bug fixes from a full audit: `split_message` no longer drops
+  characters to fit the `(i/n)` marker; `fit_embeds` enforces the
+  6000-char cap across all embeds in a message, not per embed;
+  catchup/gap-repair now scans active threads, so a forum post tagging
+  the bot while it was offline is no longer missed (and private
+  channels it cannot read no longer spam the log every 10 minutes);
+  update checks persist their last-check time so restarts cannot burn
+  the GitHub rate limit; malformed outbox files fail once instead of
+  being retried every 5 seconds forever; the secret scan now covers
+  small attached files' contents, not just filenames; a 50035 retry
+  sends the whole reply instead of only the first 1500 chars;
+  attachment downloads are capped at 100 MiB; a corrupt state file is
+  preserved as `.corrupt-*` instead of silently overwritten;
+  `send_channel.py` now exits non-zero when the send fails; `doctor.py`
+  also checks the new state files and stuck control files.
+
 ## v0.2.4 (2026-12-16): short English thread titles + "still working" notice
 
 - Thread and forum-post titles are no longer the raw prompt truncated at

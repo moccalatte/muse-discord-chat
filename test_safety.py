@@ -224,12 +224,147 @@ async def test_still_working():
           "ready or disabled")
 
 
+async def test_rename_once():
+    # Titles are set once per thread: first rename applies, later ones
+    # are skipped (forum organization must not be disturbed). Seeding
+    # marks already-renamed/mirrored threads so the fix bites at once.
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        control_done = base / "control_done"; control_done.mkdir()
+        (control_done / "rename-1.json").write_text(json.dumps(
+            {"action": "rename", "thread_id": 111, "name": "Old title"}))
+        sidechat_map = base / "sidechat_map.json"
+        sidechat_map.write_text(json.dumps(
+            {"222": {"chat_id": "x", "last_topic": "Mirrored topic"}}))
+        renamed_file = base / "renamed_threads.json"
+        edits = []
+
+        class FakeThread:
+            def __init__(self, tid):
+                self.id = tid
+            async def edit(self, name=None, archived=None):
+                edits.append((self.id, name, archived))
+
+        with mock.patch.object(bot, "log"), \
+                mock.patch.object(bot, "RENAMED_FILE", renamed_file), \
+                mock.patch.object(bot, "CONTROL_DONE", control_done), \
+                mock.patch.object(bot, "SIDECHAT_MAP_FILE", sidechat_map):
+            # Seeding: control_done history + sidechat_map both count.
+            assert sorted(bot._renamed_threads()) == ["111", "222"]
+            assert json.loads(renamed_file.read_text()) == ["111", "222"]
+
+            b = bot.GatewayBot()
+            b.get_channel = lambda tid: FakeThread(tid)
+            # Already-titled threads: skipped, no Discord edit.
+            r = await b._apply_control(
+                {"action": "rename", "thread_id": 111, "name": "New topic"})
+            assert "skipped" in r and edits == [], (r, edits)
+            # Brand-new thread: first rename applies and is recorded.
+            r = await b._apply_control(
+                {"action": "rename", "thread_id": 333, "name": "First title"})
+            assert edits == [(333, "First title", None)], edits
+            assert "333" in json.loads(renamed_file.read_text())
+            # Second rename for the same thread: skipped.
+            r = await b._apply_control(
+                {"action": "rename", "thread_id": 333, "name": "Topic changed"})
+            assert "skipped" in r and len(edits) == 1, (r, edits)
+            # Archive is unaffected by the rename ledger.
+            r = await b._apply_control({"action": "archive", "thread_id": 333})
+            assert r == "archived" and edits[-1] == (333, None, True), edits
+    print("OK rename-once: seeding (history+map), first applies, "
+          "later renames skipped, archive unaffected")
+
+
+def test_split_and_embeds():
+    # split_message must never drop characters to fit the (i/n) marker.
+    text = "x" * 1995 + " " + "y" * 100
+    chunks = bridge.split_message(text)
+    assert all(len(c) <= 2000 for c in chunks), [len(c) for c in chunks]
+    joined = "".join(c.rsplit(" (", 1)[0] for c in chunks)
+    assert joined.count("x") == 1995 and joined.count("y") == 100, joined[:50]
+    long_words = " ".join(f"word{i}" for i in range(800))
+    chunks = bridge.split_message(long_words)
+    assert all(len(c) <= 2000 for c in chunks)
+    assert "".join(c.rsplit(" (", 1)[0] for c in chunks).replace(" ", "") \
+        == long_words.replace(" ", "")
+    # Digit-boundary: reserving marker room can push 9 -> 10 chunks and
+    # widen the marker; chunks must still stay within the limit.
+    for n in (17947, 17999, 19999, 25000):
+        chunks = bridge.split_message("x" * n)
+        assert all(len(c) <= 2000 for c in chunks), (n, [len(c) for c in chunks])
+        assert "".join(c.rsplit(" (", 1)[0] for c in chunks) == "x" * n
+    # fit_embeds: the 6000 cap is per message across ALL embeds.
+    fitted = bridge.fit_embeds(
+        [{"title": "t", "description": "d" * 4000} for _ in range(3)])
+    assert bridge.embeds_valid(fitted), sum(bridge._embed_len(e) for e in fitted)
+    print("OK split/embeds: no characters lost, embed total within 6000")
+
+
+def test_corrupt_state_backup():
+    # A corrupt state file is preserved, not silently overwritten.
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "sessions.json"
+        path.write_text("{not json")
+        out = bridge.atomic_update_json(path, {}, lambda d: {**d, "1": {}})
+        assert out == {"1": {}}
+        backups = list(Path(td).glob("sessions.json.corrupt-*"))
+        assert len(backups) == 1 and backups[0].read_text() == "{not json"
+    print("OK corrupt state: original preserved as .corrupt-* backup")
+
+
+async def test_malformed_outbox_and_file_scan():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        outbox = base / "outbox"; outbox.mkdir()
+        done = base / "done"; done.mkdir()
+        failed = base / "failed"; failed.mkdir()
+        ledger = base / "ledger.json"
+        secret_file = base / "notes.txt"
+        secret_file.write_text(f"the token is {FAKE_TOKEN}")
+        with mock.patch.object(bot, "log"), \
+                mock.patch.object(bot, "SENT_LEDGER_FILE", ledger), \
+                mock.patch.object(bot, "OUTBOX_DONE", done), \
+                mock.patch.object(bot, "OUTBOX_FAILED", failed), \
+                mock.patch.object(bot, "TOKEN", FAKE_TOKEN):
+            b = bot.GatewayBot()
+            # Non-numeric target: fails once into outbox_failed instead
+            # of raising and being retried every poll forever.
+            bad = outbox / "901.json"
+            bad.write_text(json.dumps({
+                "job_id": "901", "status": "ready", "content": "hi",
+                "target_channel_id": "not-a-number"}))
+            await b._send_outbox(bad)
+            assert not bad.exists() and (failed / "901.json").exists()
+            # Secret inside an attached file's contents: held.
+            leak = outbox / "902.json"
+            leak.write_text(json.dumps({
+                "job_id": "902", "status": "ready", "content": "see file",
+                "target_channel_id": 123,
+                "files": [{"local_path": str(secret_file),
+                           "filename": "notes.txt"}]}))
+            # Target resolution would need Discord; stub it to a thread-
+            # like object so file preparation is what decides.
+            class FakeTarget:
+                id = 123
+                guild = None
+            b.get_channel = lambda tid: FakeTarget()
+            await b._send_outbox(leak)
+            record = json.loads((failed / "902.json").read_text())
+            assert "secret scan" in record["error"], record
+            assert FAKE_TOKEN not in json.dumps(record)
+    print("OK malformed outbox fails once; secret in file contents held")
+
+
 async def amain():
     test_secret_scan()
     test_nonce()
     test_docx()
+    test_split_and_embeds()
+    test_corrupt_state_backup()
     await test_ledger_and_outbox()
     await test_thread_titles()
+    await test_rename_once()
+    await test_malformed_outbox_and_file_scan()
     await test_still_working()
     print("ALL TESTS PASSED")
 
