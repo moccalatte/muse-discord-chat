@@ -1,7 +1,8 @@
 # Discord gateway — inbox worker prompt (template)
 
-Use this as the body of a Muse scheduled task running every 1 minute
-(and as the instruction for workers woken by the inbox hook).
+Use this as the body of a Muse scheduled task running every 5 minutes
+(the backstop; the hook and standby agents below are the fast paths),
+and as the instruction for workers woken by the inbox hook.
 Replace the placeholders first:
 
 - `{{GATEWAY_DIR}}` — absolute path of the gateway clone,
@@ -142,6 +143,65 @@ here saves wasted work.
 - /done (job.command == "done"): control archive + archive the side
   chat + delete the mapping + confirmation via outbox.
 - DM jobs mirror too (one side chat per DM channel).
+
+## Standby loop (fast path, per active thread)
+
+Cold-starting a worker for every job costs ~60 seconds before the
+answer even starts, and a 1-minute cron burns tokens checking an empty
+inbox 1,440 times a day. The fast path is a standby agent living in
+each active thread's mirror side chat, blocking in a plain script
+(zero tokens while idle) until a job for its thread lands:
+
+    {{GATEWAY_DIR}}/venv/bin/python {{GATEWAY_DIR}}/standby_wait.py wait \
+        --data {{GATEWAY_DIR}}/data --thread <session_key>
+
+  The session key is the job's thread_id, or its channel_id for DM jobs
+  (thread_id is null there) — the same key sidechat_map.json uses.
+
+- Exit 0 (job found): claim the job exactly as in steps 1-6 above
+  (atomic move to processing/, idempotency check, outbox, delete),
+  first marking yourself busy so the hook does not wake a cold worker
+  for a queued job: `standby_wait.py touch --data ... --thread <id>
+  --state processing`. Also run the step 0 approval-card check while
+  you are awake. Then drain any other queued jobs for the same thread,
+  and re-arm the wait.
+- Exit 3 (idle timeout, default 45 minutes): stop the standby and say
+  so in one line. The next job for the thread cold-starts via hook or
+  cron, and that run re-arms the standby. Only active threads keep a
+  standby; do not keep one alive forever.
+- Exit 4 (already running): another standby owns this thread. Stop;
+  never run two standbys for one thread.
+- Recycle: after ~25 jobs in one standby, end it after the last reply
+  and report that it recycled. Context grows with every job; the queue
+  files and sidechat_map.json hold the durable state, so the next
+  cold-start run re-arms a fresh standby safely.
+- Ending for any reason (recycle, /done, /new moving the mapping):
+  first run `standby_wait.py touch --data ... --thread <key> --state
+  idle_ended`, so the hook stops treating the thread as covered
+  immediately instead of waiting out the processing window. /done:
+  after the confirmation outbox, end the standby; do not re-arm.
+- You ARE the mirror side chat for your thread: never forward the
+  message/answer to yourself. The mirror-forward rule is for
+  cold-start workers only.
+- Never poll the inbox yourself in a model loop. The script is the
+  wait; you only wake when it exits. A job that takes minutes blocks
+  this thread's queue (serial per thread is correct ordering); after
+  5 minutes busy, the hook may wake a cold worker for a queued job in
+  parallel — the atomic claim and sent ledger keep that safe.
+- If you die silently (deployment, compaction, closed chat), the
+  heartbeat goes stale within 30 seconds, the hook stops treating the
+  thread as covered, and hook/cron cold-start the next job. No job is
+  ever held only in your memory: everything durable is a queue file.
+
+Arming: after a cold-start run processes a job for a mapped thread,
+check `standby_wait.py status --data {{GATEWAY_DIR}}/data`. If that
+thread has no fresh heartbeat, ask the gateway chat's agent to arm a
+standby in the thread's mirror side chat (workers woken by hook/cron
+may not have chat write tools; the gateway chat does). Report that in
+your handoff instead of silently skipping it. The gateway chat agent,
+on receiving an "arm standby" handoff, arms it and verifies a fresh
+heartbeat appears within ~2 minutes; if none does, it reports that
+instead of assuming the fast path is live.
 
 ## Reporting
 

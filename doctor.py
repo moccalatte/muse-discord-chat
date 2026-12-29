@@ -134,7 +134,7 @@ def check_queues() -> None:
     age = oldest_age(DATA / "inbox")
     if age is not None and age > 1800:
         problem(f"oldest inbox job is {age / 60:.0f} minutes old — no worker is picking up",
-                "check the inbox hook and the 1-minute cron are registered")
+                "check the inbox hook and the 5-minute cron are registered")
     age = oldest_age(DATA / "processing")
     if age is not None and age > 1800:
         problem(f"a job has been in processing/ for {age / 60:.0f} minutes",
@@ -160,6 +160,38 @@ def check_queues() -> None:
                 problem(f"data/{name} is not valid JSON",
                         "inspect it by hand; the bot rewrites state atomically, "
                         "so corruption means something else wrote there")
+
+
+def check_standby() -> None:
+    """Standby heartbeats are optional (fast path); stale is a NOTE,
+    never a PROBLEM — hook/cron still cover the thread."""
+    standby = DATA / "standby"
+    if not standby.is_dir():
+        note("no standby agents yet (fast path arms per active thread)")
+        return
+    now = time.time()
+    fresh = {"waiting": 30, "job_found": 60, "processing": 300}
+    alive = stale = corrupt = 0
+    for path in sorted(standby.glob("*.json")):
+        try:
+            hb = json.loads(path.read_text(encoding="utf-8"))
+            age = now - float(hb["last_seen"])
+            state = hb.get("state")
+        except (ValueError, OSError, KeyError, TypeError):
+            corrupt += 1
+            continue
+        if state in fresh and -5 <= age <= fresh[state]:
+            alive += 1
+        elif age > 7 * 86400:
+            stale += 1
+    if alive:
+        ok(f"{alive} standby agent(s) alive (fast path)")
+    else:
+        note("no standby agent alive right now (hook/cron cover replies)")
+    if corrupt:
+        note(f"{corrupt} corrupt standby heartbeat(s) — treated as not covered")
+    if stale:
+        note(f"{stale} standby heartbeat(s) older than 7 days — safe to delete")
 
 
 def check_log_and_service() -> None:
@@ -241,6 +273,7 @@ def main() -> int:
     check_version()
     check_venv()
     check_queues()
+    check_standby()
     check_log_and_service()
     check_hooks()
     print()

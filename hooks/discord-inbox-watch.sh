@@ -7,7 +7,8 @@
 set -euo pipefail
 source "$HATCH_HOOK_RUNTIME"
 
-DATA="$HOME/workspace/discord/gateway/data"
+GATEWAY="$HOME/workspace/discord/gateway"
+DATA="$GATEWAY/data"
 DRY="0"
 [ "${HATCH_HOOK_DRY_RUN:-0}" = "1" ] && DRY="1"
 
@@ -32,11 +33,23 @@ done < <(find "$DATA/processing" -maxdepth 1 -name '*.json' -mmin +30 -print0 2>
 count="$(inbox_count)"
 log "observation" "{\"inbox\":$count,\"reaped\":$reaped,\"dry_run\":$DRY}"
 
+# Standby coverage: a live standby agent in the thread's mirror side
+# chat claims its own jobs within seconds, so waking a cold worker for
+# those jobs only burns tokens. standby_wait.py check prints how many
+# inbox jobs have no fresh standby heartbeat; wake only for those.
+# Fail open: if the check itself fails, wake as before. A 5-minute cron
+# remains the backstop if every worker dies.
+uncovered="$count"
+if [ "$count" -gt 0 ]; then
+    uncovered="$(python3 "$GATEWAY/standby_wait.py" check --data "$DATA" 2>/dev/null || echo "$count")"
+    case "$uncovered" in ''|*[!0-9]*) uncovered="$count" ;; esac
+fi
+log "observation" "{\"uncovered\":$uncovered}"
+
 # Double-wake suppression: the first worker needs ~60 seconds to start
 # and claim the job; without this, every poll would wake a new worker
-# for the same job. A 1-minute cron remains the backstop if the first
-# worker dies.
-if [ "$count" -gt 0 ] || [ "$reaped" -gt 0 ]; then
+# for the same job.
+if [ "$uncovered" -gt 0 ]; then
     STATE_FILE="$HOME/hooks/state/discord-inbox-watch-last-wake"
     now="$(date +%s)"
     last="0"
@@ -50,6 +63,8 @@ if [ "$count" -gt 0 ] || [ "$reaped" -gt 0 ]; then
         echo "$now" > "$STATE_FILE"
         wake "discord inbox has a job" "{\"inbox\":$count,\"reaped\":$reaped}"
     fi
+elif [ "$count" -gt 0 ]; then
+    silent "inbox covered by standby"
 else
     silent "inbox empty"
 fi

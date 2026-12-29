@@ -1,5 +1,37 @@
 # Changelog
 
+## v0.3.0 (2026-12-29): standby fast path — replies in seconds, cron no longer burns tokens
+
+- **Standby agents per active thread.** Cold-starting a worker for
+  every job cost ~60 seconds before the answer started, and the
+  1-minute cron cold-started an agent 1,440 times a day mostly to find
+  an empty inbox. Now a standby agent in each active thread's mirror
+  side chat blocks in `standby_wait.py` — a plain script poll, zero
+  model tokens while idle — and claims its thread's jobs within
+  seconds. Standbys idle out after 45 minutes (only active threads
+  keep one), recycle after ~25 jobs so context cannot bloat forever,
+  and a single-instance lock per thread prevents two standbys racing.
+- **The hook no longer wakes cold workers for covered jobs.**
+  `standby_wait.py check` counts inbox jobs without a fresh standby
+  heartbeat; the inbox hook wakes a worker only for those, and fails
+  open (wakes as before) if the check itself fails. Heartbeat
+  freshness windows: waiting 30s, job_found 60s, processing 300s —
+  after that a queued job may go to a cold worker in parallel, with
+  the atomic claim and sent ledger keeping it safe.
+- **Silent death is bounded, never fatal.** If a standby dies
+  (deployment, compaction, closed chat), its heartbeat goes stale
+  within 30 seconds and the hook/cron cold path takes over. No job is
+  held only in an agent's memory; queue files remain the truth.
+- **Cron backstop relaxed from 1 minute to 5 minutes** in SETUP and
+  the worker prompt: standby + hook are the fast paths, the cron
+  guarantees nothing waits forever and still checks approval cards
+  (also checked on every standby/hook wake).
+- `doctor.py` reports standby heartbeats (alive/stale/corrupt) as
+  OK/NOTE, never PROBLEM — standby is an optimization, not a
+  requirement. New `test_standby.py` covers wait/check/touch, DM
+  session keys, malformed jobs, single-instance locking, and every
+  heartbeat freshness window.
+
 ## v0.2.5 (2026-12-20): titles set once + audit bug fixes
 
 - **Titles are set exactly once.** The worker used to rename the

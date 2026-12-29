@@ -81,8 +81,12 @@ You mention the bot in Discord
 
 The bot is **ears and mouth only** — it never calls an AI model. It holds
 the Discord token, enforces the allowlist, and is the security boundary.
-Your Muse is the brain, woken on demand by a hook (5s poll) with a
-1-minute cron as backstop.
+Your Muse is the brain. A standby agent in each active thread's mirror
+side chat blocks in a plain script (`standby_wait.py`, zero tokens while
+idle) and claims jobs within seconds; a hook (5s poll) wakes a cold
+worker for threads without a standby, and a 5-minute cron is the
+backstop. Cold-starting a worker for every job used to cost ~60 seconds
+before the answer even started — the standby removes that wait.
 
 ## Features
 
@@ -116,9 +120,19 @@ Your Muse is the brain, woken on demand by a hook (5s poll) with a
   when a new version is out, with the one sentence to send your Muse
   to update (see [UPDATING.md](UPDATING.md)). Opt out with
   `UPDATE_CHECK=0`.
+- **Standby fast path** — active threads keep a standby agent waiting in
+  a deterministic script (no model polling, no idle token burn), so
+  replies start in seconds instead of after a ~60s worker cold start.
+  Standbys idle out after 45 minutes, recycle after ~25 jobs, and if one
+  dies silently its heartbeat goes stale and the hook/cron cold path
+  takes over — no job is ever held only in an agent's memory.
 - **Approval-card notices** — when Muse needs your approval for a
   sensitive action, the card itself only exists in the Muse app, but
-  the worker notices it within a minute and pings your notify channel
+  the worker notices it on its next wake (standby job, hook, or the
+  5-minute cron) and pings your notify channel. Honest limit: with no
+  Discord traffic, notice latency is the cron interval, and cards
+  typically expire in ~10 minutes — a slower cron can notice a card
+  too late to act on
   on Discord with what is waiting and when the card expires, so work
   never dies silently on an unseen card. The worker also prefers
   routes already covered by your standing grants, so fewer cards
@@ -175,10 +189,11 @@ In short:
 | `UPDATING.md` | Agent-executable update guide (config and state are never touched). |
 | `CHANGELOG.md` / `VERSION` | Release history and current version (update notices compare against it). |
 | `discord-gateway.service` | systemd unit template. |
-| `hooks/discord-inbox-watch.sh` | Muse hook (5s poll): wakes a worker when jobs arrive. |
+| `standby_wait.py` | Deterministic wait/check/touch for standby agents: blocks at zero token cost until a thread's job lands; heartbeat + coverage check for the hook. |
+| `hooks/discord-inbox-watch.sh` | Muse hook (5s poll): wakes a cold worker only for jobs no standby covers. |
 | `hooks/discord-gateway-watch.sh` | Muse hook (60s poll): watchdog for a dead/wedged gateway. |
 | `worker-prompt.md` | Template prompt for the Muse worker that answers jobs. |
-| `test_failfast.py`, `test_safety.py` | Unit tests; no Discord connection needed. |
+| `test_failfast.py`, `test_safety.py`, `test_standby.py` | Unit tests; no Discord connection needed. |
 
 Runtime state (`data/`, `venv/`, `.env`) is intentionally not in git.
 

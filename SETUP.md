@@ -6,7 +6,7 @@ everything else, just do it and verify.
 
 Goal state: a Discord bot (ears/mouth) running as a systemd service in the
 Muse workspace, a hook that wakes a Muse worker when messages arrive, a
-1-minute cron backstop, and a verified end-to-end reply in Discord.
+5-minute cron backstop, and a verified end-to-end reply in Discord.
 
 ## Ground rules
 
@@ -102,6 +102,7 @@ Optional but recommended: run the unit tests (no Discord needed):
 ```bash
 venv/bin/python test_failfast.py
 venv/bin/python test_safety.py
+venv/bin/python test_standby.py
 ```
 
 ## 5. Wake-up plumbing (hooks + cron)
@@ -111,22 +112,28 @@ and one scheduled task connect them:
 
 1. **Inbox hook** — register `hooks/discord-inbox-watch.sh` as a Muse
    hook polling every **5 seconds**. It wakes a worker only when
-   `data/inbox/` has jobs, returns stuck `processing/` jobs to the inbox
-   after 30 minutes, and suppresses duplicate wakes for 120 seconds.
-   Edit the `DATA=` path at the top if your gateway lives elsewhere.
+   `data/inbox/` has jobs no live standby agent covers (see
+   `standby_wait.py check`), returns stuck `processing/` jobs to the
+   inbox after 30 minutes, and suppresses duplicate wakes for 120
+   seconds. Edit the `GATEWAY=` path at the top if your gateway lives
+   elsewhere.
 2. **Watchdog hook** — register `hooks/discord-gateway-watch.sh` polling
    every **60 seconds**. It restarts a dead or wedged gateway via
    `install-service.sh`, stays silent while healthy, and stops restarting
    if the token was rejected until `.env` changes. Edit its path
    constants to match your install.
 3. **Cron backstop** — create a Muse scheduled task running every
-   **1 minute** whose body is [worker-prompt.md](worker-prompt.md) with
+   **5 minutes** whose body is [worker-prompt.md](worker-prompt.md) with
    the `{{PLACEHOLDERS}}` filled in (gateway dir, bot ID, guild ID,
-   notify channel ID). The hook is the fast path; the cron guarantees
-   nothing waits forever. The worker also checks for pending Muse
-   approval cards each run and pings the notify channel once per card,
-   so set `NOTIFY_CHANNEL_ID` in `.env` to a channel you actually
-   watch — the card itself still resolves in the Muse app.
+   notify channel ID). Standby agents (worker-prompt.md, "Standby
+   loop") are the fast path and the hook wakes cold workers for
+   uncovered threads; the cron guarantees nothing waits forever and
+   checks for pending Muse approval cards each run, pinging the
+   notify channel once per card — set `NOTIFY_CHANNEL_ID` in `.env`
+   to a channel you actually watch. The card itself still resolves in
+   the Muse app. (A 1-minute cron also works, but it cold-starts an
+   agent 1,440 times a day mostly to find an empty inbox; that is the
+   token burn the standby path exists to remove.)
 
 The worker prompt is the contract: claim job → mirror thread to a side
 chat → answer → write exactly one outbox file. Do not trim its
@@ -142,10 +149,11 @@ venv/bin/python doctor.py --wait-mention 600   # then mention the bot
 ```
 
 1. In Discord, mention the bot in a channel. Expect 👀 within a second
-   and a new thread named after your message.
-2. Wait for the reply in the thread (worker startup dominates; tens of
-   seconds is normal). Expect ✅ on your original message.
-3. Reply inside the thread without mentioning — it should answer again.
+   and a new thread ("New chat with Muse" until the worker titles it).
+2. Wait for the reply in the thread (first job cold-starts a worker;
+   tens of seconds is normal). Expect ✅ on your original message.
+3. Reply inside the thread without mentioning — it should answer again,
+   faster this time: the first run arms a standby agent for the thread.
 4. Send three short messages in a row — expect one combined answer.
 5. Send `/help` — the bot answers directly, without waking Muse.
 6. Check the queues: `data/inbox/` empty, your job in `data/outbox_done/`.
