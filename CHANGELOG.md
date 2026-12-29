@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.3.1 (2026-12-29): stale hook script lesson + anti-race defense
+
+- **Hook script edits may not take effect until the hook is
+  re-registered.** Observed live 2026-12-29: the inbox hook kept
+  executing its pre-standby script (no coverage check, no `uncovered`
+  log line) after the script file on disk was updated, so cold
+  workers raced standbys for covered jobs. Updating the hook
+  definition file did not reload the script either. After editing a
+  hook script, verify from the hook log that the new code runs
+  (e.g. the `uncovered` observation), and re-register the hook if it
+  does not. Defense in depth: a cold worker that claims a fresh job
+  (<5 minutes) for a thread with a live standby heartbeat returns it
+  to the inbox for the standby instead of answering in parallel.
+
 ## v0.3.0 (2026-12-29): standby fast path — replies in seconds, cron no longer burns tokens
 
 - **Standby agents per active thread.** Cold-starting a worker for

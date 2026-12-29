@@ -180,6 +180,13 @@ each active thread's mirror side chat, blocking in a plain script
   idle_ended`, so the hook stops treating the thread as covered
   immediately instead of waiting out the processing window. /done:
   after the confirmation outbox, end the standby; do not re-arm.
+- Defense in depth against hook/standby races: if you claim a fresh
+  job (<5 minutes old) whose thread already has a fresh standby
+  heartbeat, put it back in $DATA/inbox/ and stop — the standby owns
+  that thread. Old/reaped jobs are yours regardless. (A hook runner
+  executing a stale cached script can wake you for covered jobs even
+  when the script on disk has the coverage check; verify hook edits
+  from the hook log, re-register the hook if the new code never runs.)
 - You ARE the mirror side chat for your thread: never forward the
   message/answer to yourself. The mirror-forward rule is for
   cold-start workers only.
